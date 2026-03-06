@@ -6,6 +6,9 @@ import uuid
 # Must be first Streamlit call
 st.set_page_config(page_title="PROCOMP GRC", layout="wide", page_icon="🏦")
 
+from dotenv import load_dotenv
+load_dotenv()
+
 # Bootstrap DB before anything else
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -135,8 +138,6 @@ def show_sidebar():
             pages.append(("⚡ Gap", "gaps"))
         if role in ("UACEF", "Admin"):
             pages.append(("📊 Report", "reports"))
-        if role == "Admin":
-            pages.append(("👥 Admin", "admin"))
 
         for label, key in pages:
             if st.button(label, key=f"nav_{key}", use_container_width=True):
@@ -166,8 +167,6 @@ def route():
         import pages.gaps as p; p.show()
     elif page == "reports":
         import pages.reports as p; p.show()
-    elif page == "admin":
-        import pages.admin as p; p.show()
     else:
         show_dashboard()
 

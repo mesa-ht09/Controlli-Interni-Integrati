@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS risks (
     code        TEXT NOT NULL UNIQUE,
     name        TEXT NOT NULL,
     description TEXT,
+    type        TEXT,
     is_deleted  INTEGER DEFAULT 0,
     deleted_at  TEXT,
     created_at  TEXT DEFAULT (datetime('now')),
@@ -120,6 +121,38 @@ CREATE TABLE IF NOT EXISTS controls (
     created_by          INTEGER REFERENCES users(id),
     updated_at          TEXT,
     updated_by          INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS procedures (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    description   TEXT,
+    file_path     TEXT,
+    original_name TEXT,
+    is_deleted    INTEGER DEFAULT 0,
+    deleted_at    TEXT,
+    created_at    TEXT DEFAULT (datetime('now')),
+    created_by    INTEGER REFERENCES users(id),
+    updated_at    TEXT,
+    updated_by    INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS control_risks (
+    control_id  INTEGER NOT NULL REFERENCES controls(id),
+    risk_id     INTEGER NOT NULL REFERENCES risks(id),
+    PRIMARY KEY (control_id, risk_id)
+);
+
+CREATE TABLE IF NOT EXISTS control_procedures (
+    control_id    INTEGER NOT NULL REFERENCES controls(id),
+    procedure_id  INTEGER NOT NULL REFERENCES procedures(id),
+    PRIMARY KEY (control_id, procedure_id)
+);
+
+CREATE TABLE IF NOT EXISTS control_processes (
+    control_id  INTEGER NOT NULL REFERENCES controls(id),
+    process_id  INTEGER NOT NULL REFERENCES processes(id),
+    PRIMARY KEY (control_id, process_id)
 );
 
 -- ─────────────────────────────────────────────
@@ -249,6 +282,8 @@ CREATE TABLE IF NOT EXISTS gaps (
     opened_at           TEXT DEFAULT (datetime('now')),
     closed_by           INTEGER REFERENCES users(id),
     closed_at           TEXT,
+    mitigation_plan     TEXT,
+    mitigation_deadline TEXT,
     is_deleted          INTEGER DEFAULT 0,
     deleted_at          TEXT,
     created_at          TEXT DEFAULT (datetime('now')),

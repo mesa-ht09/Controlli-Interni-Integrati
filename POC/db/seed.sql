@@ -45,11 +45,11 @@ INSERT OR IGNORE INTO objectives (id, code, name, created_by) VALUES
 (3, 'OBJ-003', 'Sostenibilità ESG',                  1);
 
 -- Risks
-INSERT OR IGNORE INTO risks (id, objective_id, code, name, description, created_by) VALUES
-(1, 1, 'RSK-001', 'Errori nei dati finanziari',      'Rischio di errori nei report finanziari', 1),
-(2, 1, 'RSK-002', 'Frodi contabili',                 'Rischio di manipolazione contabile',       1),
-(3, 2, 'RSK-003', 'Riciclaggio di denaro',           'Rischio di transazioni illecite',          1),
-(4, 3, 'RSK-004', 'Greenwashing',                    'Rischio di dichiarazioni ESG false',       1);
+INSERT OR IGNORE INTO risks (id, objective_id, code, name, description, type, created_by) VALUES
+(1, 1, 'RSK-001', 'Errori nei dati finanziari',      'Rischio di errori nei report finanziari', '262', 1),
+(2, 1, 'RSK-002', 'Frodi contabili',                 'Rischio di manipolazione contabile',       '262', 1),
+(3, 2, 'RSK-003', 'Riciclaggio di denaro',           'Rischio di transazioni illecite',          '231', 1),
+(4, 3, 'RSK-004', 'Greenwashing',                    'Rischio di dichiarazioni ESG false',       'ESG', 1);
 
 -- Controls
 INSERT OR IGNORE INTO controls (id, code, name, description, frequency, owner_id, annex_id, risk_id, activity_id, created_by) VALUES
@@ -94,3 +94,56 @@ INSERT OR IGNORE INTO control_occurrences (id, campaign_control_id, period_start
 INSERT OR IGNORE INTO control_occurrences (id, campaign_control_id, period_start, period_end, status, created_by) VALUES
 (4, 2, '2025-01-01', '2025-01-01', 'Open', 1),
 (5, 2, '2025-01-02', '2025-01-02', 'Open', 1);
+
+-- ── Gap Survey seed data ────────────────────────────────────────────────────
+
+-- Risks
+INSERT OR IGNORE INTO risks (id, objective_id, code, name, created_by) VALUES
+(5, 1, 'RSK-005', 'Errore nella rappresentazione delle posizioni di liquidità', 1),
+(6, 1, 'RSK-006', 'Non conformità nelle segnalazioni di vigilanza',             1),
+(7, 3, 'RSK-007', 'Omessa disclosure CSRD',                                     1),
+(8, 1, 'RSK-008', 'Rischio operativo su processi di chiusura contabile',        1),
+(9, 2, 'RSK-009', 'Accesso non autorizzato a dati sensibili',                   1),
+(10,1, 'RSK-010', 'Perdita dati su operazioni di fine giornata',                1);
+
+-- Controls
+INSERT OR IGNORE INTO controls (id, code, name, frequency, owner_id, risk_id, activity_id, created_by) VALUES
+(6,  'CTR-006', 'Riconciliazione saldi conti nostro',          'Monthly',   2,  5, 4, 1),
+(7,  'CTR-007', 'Verifica completezza segnalazioni COREP',     'Quarterly', 2,  6, 3, 1),
+(8,  'CTR-008', 'Review disclosure extra-finanziaria',         'Annual',    2,  7, 6, 1),
+(9,  'CTR-009', 'Controllo quadratura chiusure mensili',       'Monthly',   2,  8, 4, 1),
+(10, 'CTR-010', 'Monitoraggio accessi applicativi critici',    'Weekly',    2,  9, 5, 1),
+(11, 'CTR-011', 'Backup e ripristino sistemi core banking',    'Daily',     2, 10, 1, 1);
+
+-- Campaigns (Closed, matching tsx SEED_ROWS)
+INSERT OR IGNORE INTO campaigns (id, name, scope, start_date, end_date, status, created_by) VALUES
+(2, 'Camp. L.262 Q1 2025', 'L262', '2025-01-01', '2025-03-31', 'Closed', 1),
+(3, 'Camp. CSRD Q2 2025',  'CSRD', '2025-04-01', '2025-06-30', 'Closed', 1),
+(4, 'Camp. L.272 Q1 2025', 'L272', '2025-01-01', '2025-03-31', 'Closed', 1);
+
+-- Campaign Controls (Closed)
+INSERT OR IGNORE INTO campaign_controls (id, campaign_id, control_id, legal_entity_id, status, assigned_to, created_by) VALUES
+(6,  2, 6,  1, 'Closed', 2, 1),
+(7,  2, 7,  1, 'Closed', 2, 1),
+(8,  3, 8,  1, 'Closed', 2, 1),
+(9,  4, 9,  1, 'Closed', 2, 1),
+(10, 4, 10, 1, 'Closed', 2, 1),
+(11, 2, 11, 1, 'Closed', 2, 1);
+
+-- Control Validations (efficacy + noteUACEF from tsx SEED_ROWS)
+INSERT OR IGNORE INTO control_validations (id, campaign_control_id, validator_id, efficacy_rating, final_notes, validated_at, created_by) VALUES
+(1, 6,  3, 'PartiallyIneffective', '3 occorrenze su 4 prive di allegato approvativo. Firma del responsabile mancante nell''ultima occorrenza validata.', '2025-04-10 10:00:00', 1),
+(2, 7,  3, 'Ineffective',          'Segnalazione Q4 trasmessa con 5 giorni di ritardo. Dati parziali su esposizioni infragruppo non riconciliati.',        '2025-04-10 11:00:00', 1),
+(3, 8,  3, 'PartiallyIneffective', 'Disclosure ambientale mancante per 2 delle 4 legal entity in scope CSRD. Template non aggiornato alla versione vigente.', '2025-07-15 10:00:00', 1),
+(4, 9,  3, 'InProgress',           'Nessuna evidenza documentale prodotta per i mesi di febbraio e marzo. Il processo risulta eseguito verbalmente.',         '2025-04-10 09:00:00', 1),
+(5, 10, 3, 'Ineffective',          'Log accessi non prodotti per 3 settimane consecutive. Il sistema di monitoring risulta non attivo nel periodo.',           '2025-04-10 14:00:00', 1),
+(6, 11, 3, 'PartiallyIneffective', 'Backup notturno fallito in 4 occasioni senza alert automatico al team IT. Assenza di procedura di escalation documentata.', '2025-04-10 16:00:00', 1);
+
+-- Gaps (6, one per campaign_control)
+INSERT OR IGNORE INTO gaps (id, campaign_control_id, title, status, opened_by, opened_at, created_by) VALUES
+(1, 6,  'Carenza riconciliazione saldi conti nostro',   'Open', 3, '2025-04-11 10:00:00', 1),
+(2, 7,  'Carenza verifica segnalazioni COREP',          'Open', 3, '2025-04-11 10:30:00', 1),
+(3, 8,  'Carenza disclosure extra-finanziaria CSRD',    'Open', 3, '2025-07-16 09:00:00', 1),
+(4, 9,  'Carenza documentazione chiusure mensili',      'Open', 3, '2025-04-11 11:00:00', 1),
+(5, 10, 'Carenza monitoraggio accessi applicativi',     'Open', 3, '2025-04-11 11:30:00', 1),
+(6, 11, 'Carenza backup sistemi core banking',          'Open', 3, '2025-04-11 12:00:00', 1);

@@ -30,9 +30,37 @@ def fetchone(sql, params=()):
         return conn.execute(sql, params).fetchone()
 
 
+def _run_migrations():
+    """Apply incremental schema changes that cannot be expressed with CREATE TABLE IF NOT EXISTS."""
+    migrations = [
+        "ALTER TABLE risks ADD COLUMN type TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_file_uuid TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_file_path TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_original_name TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_markdown TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_risks TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_controls TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_gaps TEXT",
+        "ALTER TABLE processes ADD COLUMN extraction_status TEXT DEFAULT 'none'",
+        "ALTER TABLE processes ADD COLUMN extraction_error TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_at TEXT",
+        "ALTER TABLE gaps ADD COLUMN mitigation_plan TEXT",
+        "ALTER TABLE gaps ADD COLUMN mitigation_deadline TEXT",
+    ]
+    conn = get_conn()
+    try:
+        for sql in migrations:
+            try:
+                conn.execute(sql)
+            except Exception:
+                pass  # column already exists
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def init_db():
     """Run schema.sql and seed.sql if DB does not exist."""
-    db_exists = os.path.exists(DB_PATH)
     base_dir = os.path.dirname(os.path.abspath(__file__))
 
     conn = get_conn()
@@ -41,22 +69,41 @@ def init_db():
         with open(schema_path, "r", encoding="utf-8") as f:
             conn.executescript(f.read())
         conn.commit()
-
-        if not db_exists:
-            seed_path = os.path.join(base_dir, "seed.sql")
-            if os.path.exists(seed_path):
-                with open(seed_path, "r", encoding="utf-8") as f:
-                    conn.executescript(f.read())
-                conn.commit()
-        else:
-            # Always try seed with INSERT OR IGNORE so it's idempotent
-            seed_path = os.path.join(base_dir, "seed.sql")
-            if os.path.exists(seed_path):
-                with open(seed_path, "r", encoding="utf-8") as f:
-                    conn.executescript(f.read())
-                conn.commit()
     finally:
         conn.close()
+
+    # Run migrations before seed so all columns exist when seed inserts data
+    _run_migrations()
+
+    conn = get_conn()
+    try:
+        seed_path = os.path.join(base_dir, "seed.sql")
+        if os.path.exists(seed_path):
+            with open(seed_path, "r", encoding="utf-8") as f:
+                conn.executescript(f.read())
+            conn.commit()
+    finally:
+        conn.close()
+
+
+def migrate_db():
+    migrations = [
+        "ALTER TABLE processes ADD COLUMN doc_file_uuid TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_file_path TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_original_name TEXT",
+        "ALTER TABLE processes ADD COLUMN doc_markdown TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_risks TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_controls TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_gaps TEXT",
+        "ALTER TABLE processes ADD COLUMN extraction_status TEXT DEFAULT 'none'",
+        "ALTER TABLE processes ADD COLUMN extraction_error TEXT",
+        "ALTER TABLE processes ADD COLUMN extracted_at TEXT",
+    ]
+    for sql in migrations:
+        try:
+            execute(sql)
+        except Exception:
+            pass  # column already exists
 
 
 def audit_log(table_name, record_id, action, changed_by, old_value=None, new_value=None):
