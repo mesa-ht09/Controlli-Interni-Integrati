@@ -1,222 +1,200 @@
 from datetime import date, timedelta
-from db.connection import get_connection
-from services.rca_service import get_enabled_controls_for_campaign
+from db.database import fetchall, fetchone, execute, audit_log
 
 
-# ── Campaign CRUD ─────────────────────────────────────────────────────────────
+def _occurrences_for_frequency(frequency: str, start: date, end: date) -> list[tuple[date, date]]:
+    """Return list of (period_start, period_end) tuples for the given frequency."""
+    periods = []
+    cursor = start
 
-def list_campaigns(company_id: int | None = None, scope: str | None = None) -> list[dict]:
-    conn = get_connection()
-    q = """
-        SELECT c.*, le.name AS company_name, u.username AS created_by_name
-        FROM campaigns c
-        LEFT JOIN legal_entities le ON c.company_id = le.id
-        LEFT JOIN users u ON c.created_by = u.id
-        WHERE 1=1
+    if frequency == "Daily":
+        while cursor <= end:
+            periods.append((cursor, cursor))
+            cursor += timedelta(days=1)
+
+    elif frequency == "Weekly":
+        # Start from Monday of the week containing start
+        cursor = start - timedelta(days=start.weekday())
+        while cursor <= end:
+            p_start = max(cursor, start)
+            p_end = min(cursor + timedelta(days=6), end)
+            periods.append((p_start, p_end))
+            cursor += timedelta(weeks=1)
+
+    elif frequency == "Decade":
+        # Decades: 1-10, 11-20, 21-end of month
+        y, m = start.year, start.month
+        while date(y, m, 1) <= end:
+            for d_start_day, d_end_day in [(1, 10), (11, 20), (21, None)]:
+                import calendar
+                last = d_end_day or calendar.monthrange(y, m)[1]
+                p_start = date(y, m, d_start_day)
+                p_end = date(y, m, last)
+                if p_end >= start and p_start <= end:
+                    periods.append((max(p_start, start), min(p_end, end)))
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+
+    elif frequency == "Monthly":
+        y, m = start.year, start.month
+        while True:
+            import calendar
+            p_start = date(y, m, 1)
+            p_end = date(y, m, calendar.monthrange(y, m)[1])
+            if p_start > end:
+                break
+            periods.append((max(p_start, start), min(p_end, end)))
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+
+    elif frequency == "Quarterly":
+        quarters = [(1, 3), (4, 6), (7, 9), (10, 12)]
+        for year in range(start.year, end.year + 1):
+            for q_start_m, q_end_m in quarters:
+                import calendar
+                p_start = date(year, q_start_m, 1)
+                p_end = date(year, q_end_m, calendar.monthrange(year, q_end_m)[1])
+                if p_end >= start and p_start <= end:
+                    periods.append((max(p_start, start), min(p_end, end)))
+
+    elif frequency == "SemiAnnual":
+        halves = [(1, 6), (7, 12)]
+        for year in range(start.year, end.year + 1):
+            for h_start_m, h_end_m in halves:
+                import calendar
+                p_start = date(year, h_start_m, 1)
+                p_end = date(year, h_end_m, calendar.monthrange(year, h_end_m)[1])
+                if p_end >= start and p_start <= end:
+                    periods.append((max(p_start, start), min(p_end, end)))
+
+    elif frequency == "Annual":
+        for year in range(start.year, end.year + 1):
+            p_start = date(year, 1, 1)
+            p_end = date(year, 12, 31)
+            if p_end >= start and p_start <= end:
+                periods.append((max(p_start, start), min(p_end, end)))
+
+    return periods
+
+
+def create_campaign(campaign_id: int, created_by: int):
     """
-    params = []
-    if company_id:
-        q += " AND c.company_id = ?"
-        params.append(company_id)
-    if scope:
-        q += " AND c.matrix_scope = ?"
-        params.append(scope)
-    q += " ORDER BY c.created_at DESC"
-    rows = conn.execute(q, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    Generate campaign_controls + control_occurrences for an Active campaign.
+    Uses rca_matrix_entries to find applicable controls.
+    """
+    campaign = fetchone("SELECT * FROM campaigns WHERE id=?", (campaign_id,))
+    if not campaign:
+        raise ValueError(f"Campaign {campaign_id} not found")
 
+    scope = campaign["scope"]
+    start = date.fromisoformat(campaign["start_date"])
+    end = date.fromisoformat(campaign["end_date"])
 
-def get_campaign(campaign_id: int) -> dict | None:
-    conn = get_connection()
-    row = conn.execute("""
-        SELECT c.*, le.name AS company_name
-        FROM campaigns c
-        LEFT JOIN legal_entities le ON c.company_id = le.id
-        WHERE c.id = ?
-    """, (campaign_id,)).fetchone()
-    conn.close()
-    return dict(row) if row else None
+    entries = fetchall(
+        """SELECT rca.*, c.frequency, c.owner_id
+           FROM rca_matrix_entries rca
+           JOIN controls c ON c.id = rca.control_id
+           WHERE rca.scope=? AND rca.is_enabled=1 AND c.is_deleted=0""",
+        (scope,),
+    )
 
+    for entry in entries:
+        # Create campaign_control
+        existing = fetchone(
+            "SELECT id FROM campaign_controls WHERE campaign_id=? AND control_id=? AND legal_entity_id=?",
+            (campaign_id, entry["control_id"], entry["legal_entity_id"]),
+        )
+        if existing:
+            cc_id = existing["id"]
+        else:
+            cur = execute(
+                """INSERT INTO campaign_controls
+                   (campaign_id, control_id, legal_entity_id, status, assigned_to, created_by)
+                   VALUES (?,?,?,?,?,?)""",
+                (campaign_id, entry["control_id"], entry["legal_entity_id"],
+                 "Open", entry["owner_id"], created_by),
+            )
+            cc_id = cur.lastrowid
+            audit_log("campaign_controls", cc_id, "INSERT", created_by,
+                      new_value={"campaign_id": campaign_id, "control_id": entry["control_id"]})
 
-def create_campaign(name: str, scope: str, company_id: int,
-                    start_date: str, end_date: str, competency_date: str,
-                    created_by: int) -> int:
-    conn = get_connection()
+        # Create occurrences
+        periods = _occurrences_for_frequency(entry["frequency"], start, end)
+        for p_start, p_end in periods:
+            already = fetchone(
+                "SELECT id FROM control_occurrences WHERE campaign_control_id=? AND period_start=? AND period_end=?",
+                (cc_id, p_start.isoformat(), p_end.isoformat()),
+            )
+            if not already:
+                cur2 = execute(
+                    """INSERT INTO control_occurrences
+                       (campaign_control_id, period_start, period_end, status, created_by)
+                       VALUES (?,?,?,?,?)""",
+                    (cc_id, p_start.isoformat(), p_end.isoformat(), "Open", created_by),
+                )
+                audit_log("control_occurrences", cur2.lastrowid, "INSERT", created_by,
+                          new_value={"campaign_control_id": cc_id, "period": p_start.isoformat()})
 
-    c = conn.execute("""
-        INSERT INTO campaigns (name, matrix_scope, company_id, start_date, end_date,
-                               competency_date, status, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, 'Active', ?)
-    """, (name, scope, company_id, start_date, end_date, competency_date, created_by))
-    campaign_id = c.lastrowid
-
-    # Auto-build campaign tree from RCA
-    controls = get_enabled_controls_for_campaign(scope, company_id)
-    for ctrl in controls:
-        c2 = conn.execute("""
-            INSERT INTO campaign_controls (campaign_id, control_id, status)
-            VALUES (?, ?, 'Open')
-        """, (campaign_id, ctrl["id"]))
-        cc_id = c2.lastrowid
-
-        # Generate occurrences based on frequency + date range
-        occurrences = generate_occurrence_labels(start_date, end_date, ctrl["frequency"])
-        for label in occurrences:
-            conn.execute("""
-                INSERT INTO control_occurrences (campaign_control_id, period_label)
-                VALUES (?, ?)
-            """, (cc_id, label))
-
-        # Alert config
-        threshold = _alert_threshold_day(ctrl["frequency"])
-        conn.execute("""
-            INSERT INTO alert_configs (campaign_id, control_id, frequency, alert_threshold_day)
-            VALUES (?, ?, ?, ?)
-        """, (campaign_id, ctrl["id"], ctrl["frequency"], threshold))
-
-    conn.commit()
-    conn.close()
-    return campaign_id
-
-
-def _alert_threshold_day(frequency: str) -> int:
-    # For daily/weekly/decade/monthly: day 10 of next month
-    # For quarterly/semi-annual/annual: day 10 of month after period end
-    return 10
-
-
-# ── Campaign Tree ─────────────────────────────────────────────────────────────
 
 def get_campaign_tree(campaign_id: int) -> dict:
-    conn = get_connection()
+    """Return nested dict: LegalEntity → Control → list[occurrences]"""
+    cc_rows = fetchall(
+        """SELECT cc.id as cc_id, cc.status as cc_status,
+                  le.id as le_id, le.code as le_code, le.name as le_name,
+                  c.id as c_id, c.code as c_code, c.name as c_name, c.frequency
+           FROM campaign_controls cc
+           JOIN legal_entities le ON le.id = cc.legal_entity_id
+           JOIN controls c ON c.id = cc.control_id
+           WHERE cc.campaign_id=?
+           ORDER BY le.code, c.code""",
+        (campaign_id,),
+    )
 
-    # Load campaign controls with control details
-    rows = conn.execute("""
-        SELECT
-            cc.id AS cc_id, cc.status AS cc_status,
-            cc.control_owner_id,
-            u.username AS owner_name,
-            c.id AS control_id, c.name AS control_name, c.code AS control_code,
-            c.frequency, c.description,
-            le.id AS le_id, le.name AS le_name,
-            p.id AS proc_id, p.name AS proc_name,
-            r.legal_entity_id AS rca_le_id, r.process_id AS rca_proc_id
-        FROM campaign_controls cc
-        JOIN controls c ON cc.control_id = c.id
-        JOIN campaigns camp ON cc.campaign_id = camp.id
-        JOIN legal_entities le ON camp.company_id = le.id
-        LEFT JOIN users u ON cc.control_owner_id = u.id
-        LEFT JOIN rca_matrix r ON r.control_id = c.id AND r.scope = camp.matrix_scope
-        LEFT JOIN processes p ON r.process_id = p.id
-        WHERE cc.campaign_id = ?
-        ORDER BY le.name, p.name, c.code
-    """, (campaign_id,)).fetchall()
-
-    # Count occurrences per campaign_control
-    occ_counts = {}
-    occ_rows = conn.execute("""
-        SELECT cc.id AS cc_id,
-               COUNT(*) AS total,
-               SUM(CASE WHEN co.outcome IS NOT NULL THEN 1 ELSE 0 END) AS submitted
-        FROM campaign_controls cc
-        LEFT JOIN control_occurrences co ON co.campaign_control_id = cc.id
-        WHERE cc.campaign_id = ?
-        GROUP BY cc.id
-    """, (campaign_id,)).fetchall()
-    for r in occ_rows:
-        occ_counts[r["cc_id"]] = {"total": r["total"], "submitted": r["submitted"]}
-
-    conn.close()
-
-    # Build nested structure
-    tree = {}  # le_name → proc_name → [controls]
-    for row in rows:
-        le = row["le_name"] or "—"
-        proc = row["proc_name"] or "—"
-        tree.setdefault(le, {}).setdefault(proc, []).append({
-            "cc_id": row["cc_id"],
-            "control_id": row["control_id"],
-            "control_code": row["control_code"],
-            "control_name": row["control_name"],
-            "frequency": row["frequency"],
-            "description": row["description"],
-            "status": row["cc_status"],
-            "owner_name": row["owner_name"],
-            "occurrences": occ_counts.get(row["cc_id"], {"total": 0, "submitted": 0}),
-        })
+    tree = {}
+    for row in cc_rows:
+        le_key = (row["le_id"], row["le_code"], row["le_name"])
+        if le_key not in tree:
+            tree[le_key] = {}
+        ctrl_key = (row["c_id"], row["cc_id"], row["c_code"], row["c_name"], row["frequency"], row["cc_status"])
+        occurrences = fetchall(
+            "SELECT * FROM control_occurrences WHERE campaign_control_id=? ORDER BY period_start",
+            (row["cc_id"],),
+        )
+        tree[le_key][ctrl_key] = [dict(o) for o in occurrences]
 
     return tree
 
 
-# ── Occurrence generation (exported for use in seed.py) ──────────────────────
+def get_campaign_monitoring(campaign_id: int, filters: dict = None) -> list:
+    """Return flat list of campaign controls with status + progress metrics."""
+    sql = """
+        SELECT cc.id, cc.status,
+               le.code as le_code, le.name as le_name,
+               c.code as ctrl_code, c.name as ctrl_name, c.frequency,
+               u.full_name as owner_name,
+               (SELECT COUNT(*) FROM control_occurrences WHERE campaign_control_id=cc.id) as total_occ,
+               (SELECT COUNT(*) FROM control_occurrences WHERE campaign_control_id=cc.id AND status='Closed') as closed_occ,
+               (SELECT COUNT(*) FROM gaps WHERE campaign_control_id=cc.id AND is_deleted=0) as gap_count
+        FROM campaign_controls cc
+        JOIN legal_entities le ON le.id = cc.legal_entity_id
+        JOIN controls c ON c.id = cc.control_id
+        LEFT JOIN users u ON u.id = c.owner_id
+        WHERE cc.campaign_id=?
+    """
+    params = [campaign_id]
 
-def generate_occurrence_labels(start_date: str, end_date: str, frequency: str) -> list[str]:
-    start = date.fromisoformat(start_date)
-    end = date.fromisoformat(end_date)
-    labels = []
+    if filters:
+        if filters.get("status"):
+            sql += " AND cc.status=?"
+            params.append(filters["status"])
+        if filters.get("le_id"):
+            sql += " AND cc.legal_entity_id=?"
+            params.append(filters["le_id"])
 
-    if frequency == "Daily":
-        current = start
-        while current <= end:
-            labels.append(current.isoformat())
-            current += timedelta(days=1)
-    elif frequency == "Weekly":
-        current = start
-        while current <= end:
-            labels.append(f"Settimana {current.strftime('%Y-W%V')}")
-            current += timedelta(weeks=1)
-    elif frequency == "Decade":
-        current = start
-        while current <= end:
-            if current.day <= 10:
-                labels.append(f"{current.strftime('%Y-%m')}-D1")
-                next_d = current.replace(day=11)
-            elif current.day <= 20:
-                labels.append(f"{current.strftime('%Y-%m')}-D2")
-                next_d = current.replace(day=21)
-            else:
-                labels.append(f"{current.strftime('%Y-%m')}-D3")
-                # jump to next month day 1
-                if current.month == 12:
-                    next_d = date(current.year + 1, 1, 1)
-                else:
-                    next_d = date(current.year, current.month + 1, 1)
-            current = next_d
-    elif frequency == "Monthly":
-        year, month = start.year, start.month
-        while date(year, month, 1) <= end:
-            labels.append(f"{year}-{month:02d}")
-            month += 1
-            if month > 12:
-                month = 1
-                year += 1
-    elif frequency == "Quarterly":
-        year, month = start.year, start.month
-        while date(year, month, 1) <= end:
-            q = (month - 1) // 3 + 1
-            label = f"{year}-Q{q}"
-            if label not in labels:
-                labels.append(label)
-            month += 3
-            if month > 12:
-                month -= 12
-                year += 1
-    elif frequency == "SemiAnnual":
-        year, month = start.year, start.month
-        while date(year, month, 1) <= end:
-            h = 1 if month <= 6 else 2
-            label = f"{year}-S{h}"
-            if label not in labels:
-                labels.append(label)
-            month += 6
-            if month > 12:
-                month -= 12
-                year += 1
-    elif frequency == "Annual":
-        year = start.year
-        while date(year, 1, 1) <= end:
-            labels.append(str(year))
-            year += 1
-
-    return labels
+    sql += " ORDER BY le.code, c.code"
+    rows = fetchall(sql, params)
+    return [dict(r) for r in rows]
