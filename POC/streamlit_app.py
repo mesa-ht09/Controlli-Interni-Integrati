@@ -127,13 +127,11 @@ def show_sidebar():
         if role in ("Admin", "UACEF", "ControlOwner", "ControlAnnex"):
             pages.append(("🏠 Dashboard", "dashboard"))
         if role in ("Admin", "UACEF"):
+            pages.append(("🤖 AI Procedure Assessment", "ai_assessment"))
+        if role in ("Admin", "UACEF"):
             pages.append(("⚙️ Setup", "setup"))
         if role in ("Admin", "UACEF", "ControlOwner", "ControlAnnex"):
             pages.append(("📋 Campagne", "campaigns"))
-        if role in ("ControlOwner", "ControlAnnex", "Admin"):
-            pages.append(("✅ Controlli", "controls"))
-        if role in ("UACEF", "Admin"):
-            pages.append(("🔍 Validazione", "validation"))
         if role in ("UACEF", "Admin", "ControlOwner"):
             pages.append(("⚡ Gap", "gaps"))
         if role in ("UACEF", "Admin"):
@@ -159,14 +157,12 @@ def route():
         import pages.setup as p; p.show()
     elif page == "campaigns":
         import pages.campaigns as p; p.show()
-    elif page == "controls":
-        import pages.controls as p; p.show()
-    elif page == "validation":
-        import pages.validation as p; p.show()
     elif page == "gaps":
         import pages.gaps as p; p.show()
     elif page == "reports":
         import pages.reports as p; p.show()
+    elif page == "ai_assessment":
+        import pages.ai_assessment as p; p.show()
     else:
         show_dashboard()
 
@@ -192,8 +188,17 @@ def show_dashboard():
     st.subheader("Campagne attive")
     if campaigns:
         import pandas as pd
+        _STATUS_STYLE = {
+            "Active": "background-color: #E8F5E9; color: #1B5E20",
+            "Draft":  "background-color: #FFF8E1; color: #F57F17",
+            "Closed": "background-color: #ECEFF1; color: #546E7A",
+        }
         df = pd.DataFrame([dict(r) for r in campaigns])
-        st.dataframe(df[["id", "name", "scope", "start_date", "end_date", "status"]], use_container_width=True)
+        cols = ["id", "name", "scope", "start_date", "end_date", "status"]
+        st.dataframe(
+            df[cols].style.map(lambda v: _STATUS_STYLE.get(v, ""), subset=["status"]),
+            use_container_width=True, hide_index=True,
+        )
     else:
         st.info("Nessuna campagna attiva.")
 

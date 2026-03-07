@@ -12,6 +12,28 @@ UPLOAD_DIR = os.path.join(
 
 RISK_TYPES = ["231", "ESG", "262", "TAX"]
 
+# ─── Color tokens ─────────────────────────────────────────────────────────────
+_RISK_CATEGORY_STYLE = {
+    "231":  "background-color: #FFEBEE; color: #C62828",   # Regulatory
+    "ESG":  "background-color: #E8F5E9; color: #1B5E20",   # Financial/ESG
+    "262":  "background-color: #FFF8E1; color: #F57F17",   # Operational
+    "TAX":  "background-color: #F3E5F5; color: #4A148C",   # Reputational/Tax
+}
+_CTRL_TYPE_STYLE = {
+    "Preventive":  "background-color: #E3F2FD; color: #1565C0",
+    "Detective":   "background-color: #FBE9E7; color: #BF360C",
+    "Corrective":  "background-color: #E8F5E9; color: #1B5E20",
+}
+_EXTRACTION_STATUS_STYLE = {
+    "done":       "background-color: #E8F5E9; color: #1B5E20",
+    "failed":     "background-color: #FFEBEE; color: #C62828",
+    "processing": "background-color: #E3F2FD; color: #1565C0",
+    "none":       "background-color: #ECEFF1; color: #546E7A",
+}
+
+def _s(mapping):
+    return lambda val: mapping.get(val, "")
+
 
 def show():
     user = st.session_state["user"]
@@ -245,7 +267,11 @@ def _processes_tab(user):
                 "Rischi estratti": _risks_summary(r),
                 "Controlli estratti": _controls_summary(r),
             })
-        st.dataframe(pd.DataFrame(display), use_container_width=True, hide_index=True)
+        proc_df = pd.DataFrame(display)
+        st.dataframe(
+            proc_df.style.map(_s(_EXTRACTION_STATUS_STYLE), subset=["Stato analisi"]),
+            use_container_width=True, hide_index=True,
+        )
     else:
         st.info("Nessun processo presente.")
 
@@ -315,151 +341,7 @@ def _edit_process(user):
 
 
 def _process_detail_panel(row, user):
-    import json
-    import uuid
-    import os
-    from datetime import datetime as _dt
-    from services.process_analysis_service import run_process_analysis
-
-    proc_id = row["id"]
-    # Re-fetch to get a fresh dict with all migrated columns
-    row = dict(fetchone("SELECT * FROM processes WHERE id=?", (proc_id,)))
-    status = row.get("extraction_status") or "none"
-
-    badge_map = {
-        "none": "⬜ Non analizzato",
-        "pending": "🔄 Analisi in corso...",
-        "done": "✅ Analizzato",
-        "error": "❌ Errore",
-    }
-    st.caption(badge_map.get(status, status))
-    if status == "error" and row.get("extraction_error"):
-        st.error(f"Errore: {row['extraction_error']}")
-
-    st.markdown("**Carica documento di processo (PDF)**")
-    uploaded = st.file_uploader(
-        "Seleziona PDF",
-        type=["pdf"],
-        key=f"proc_pdf_{proc_id}",
-        help="Caricare il documento descrittivo del processo. docling estrarrà il testo e l'LLM identificherà rischi e controlli.",
-    )
-
-    col_upload, col_analyze = st.columns([2, 1])
-
-    if uploaded is not None:
-        if col_upload.button("💾 Salva PDF", key=f"save_pdf_{proc_id}"):
-            UPLOAD_DIR = os.getenv("UPLOAD_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uploads"))
-            os.makedirs(UPLOAD_DIR, exist_ok=True)
-            file_uuid = str(uuid.uuid4())
-            file_path = os.path.join(UPLOAD_DIR, f"{file_uuid}_{uploaded.name}")
-            with open(file_path, "wb") as f:
-                f.write(uploaded.getbuffer())
-            execute(
-                """UPDATE processes
-                   SET doc_file_uuid=?, doc_file_path=?, doc_original_name=?,
-                       extraction_status='none', extracted_risks=NULL, extracted_controls=NULL,
-                       doc_markdown=NULL, extracted_at=NULL,
-                       updated_at=?, updated_by=?
-                   WHERE id=?""",
-                (file_uuid, file_path, uploaded.name,
-                 _dt.now().isoformat(), user["id"], proc_id),
-            )
-            audit_log("processes", proc_id, "UPDATE", user["id"],
-                      new_value={"doc_original_name": uploaded.name})
-            st.success(f"PDF salvato: {uploaded.name}")
-            st.rerun()
-
-    if row.get("doc_original_name"):
-        st.caption(f"📎 File corrente: **{row['doc_original_name']}**")
-
-    can_analyze = bool(row.get("doc_file_path")) and status not in ("pending",)
-    if col_analyze.button(
-        "🤖 Analizza con AI",
-        key=f"analyze_{proc_id}",
-        disabled=not can_analyze,
-        help="Estrae il testo dal PDF con docling e invia all'LLM per identificare rischi e controlli.",
-    ):
-        with st.spinner("Analisi in corso..."):
-            try:
-                run_process_analysis(proc_id, user["id"])
-                st.success("Analisi completata.")
-                st.rerun()
-            except Exception as e:
-                st.error(f"Errore durante l'analisi: {e}")
-
-    if status == "done":
-        st.markdown("---")
-        col_r, col_c = st.columns(2)
-
-        with col_r:
-            st.markdown("#### ⚠️ Rischi identificati")
-            risks_raw = row.get("extracted_risks")
-            if risks_raw:
-                try:
-                    risks = json.loads(risks_raw)
-                    for risk in risks:
-                        with st.container(border=True):
-                            # Support both new format (id) and old format (name)
-                            label = risk.get("id") or risk.get("name", "")
-                            desc = risk.get("description", "")
-                            st.markdown(f"**{label}** — {desc}" if label else desc)
-                            cols = st.columns(2)
-                            cat = risk.get("category") or risk.get("risk_type")
-                            if cat:
-                                cols[0].caption(f"Categoria: `{cat}`")
-                            phase = risk.get("process_phase")
-                            if phase:
-                                cols[1].caption(f"Fase: `{phase}`")
-                            driver = risk.get("likelihood_driver") or risk.get("severity")
-                            if driver:
-                                st.caption(f"Driver/Severità: `{driver}`")
-                except Exception as e:
-                    st.error(f"Errore nel rendering rischi: {e}")
-            else:
-                st.info("Nessun rischio estratto.")
-
-        with col_c:
-            st.markdown("#### 🎛️ Controlli")
-            controls_raw = row.get("extracted_controls")
-            if controls_raw:
-                try:
-                    controls = json.loads(controls_raw)
-                    for ctrl in controls:
-                        with st.container(border=True):
-                            label = ctrl.get("id") or ctrl.get("name", "")
-                            desc = ctrl.get("description", "")
-                            st.markdown(f"**{label}** — {desc}" if label else desc)
-                            cols = st.columns(2)
-                            if ctrl.get("control_type"):
-                                cols[0].caption(f"Tipo: `{ctrl['control_type']}`")
-                            owner = ctrl.get("owner") or ctrl.get("control_owner_role")
-                            if owner:
-                                cols[1].caption(f"Owner: {owner}")
-                            linked = ctrl.get("linked_risk_ids")
-                            if linked:
-                                st.caption(f"Rischi: {', '.join(linked)}")
-                except Exception as e:
-                    st.error(f"Errore nel rendering controlli: {e}")
-            else:
-                st.info("Nessun controllo estratto.")
-
-        # Gaps section
-        gaps_raw = row.get("extracted_gaps")
-        if gaps_raw:
-            try:
-                gaps = json.loads(gaps_raw)
-                if gaps:
-                    st.markdown("#### 🔴 Gap rischio-controllo")
-                    for gap in gaps:
-                        with st.container(border=True):
-                            st.markdown(f"**{gap.get('risk_id', '')}** — {gap.get('explanation', '')}")
-            except Exception:
-                pass
-
-        if row.get("doc_markdown"):
-            with st.expander("📃 Markdown estratto dal PDF"):
-                md = row["doc_markdown"]
-                st.markdown(md[:5000] + ("\n\n_[troncato...]_" if len(md) > 5000 else ""))
+    st.caption(f"ID: {row['id']} — {row['description'] or '—'}")
 
 
 # ─── Procedures ──────────────────────────────────────────────────────────────
@@ -569,7 +451,10 @@ def _risks_tab(user):
         import pandas as pd
         df = pd.DataFrame([dict(r) for r in rows])
         cols = [c for c in ["id", "name", "description", "type"] if c in df.columns]
-        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+        styled = df[cols].style
+        if "type" in cols:
+            styled = styled.map(_s(_RISK_CATEGORY_STYLE), subset=["type"])
+        st.dataframe(styled, use_container_width=True, hide_index=True)
     else:
         st.info("Nessun rischio presente.")
 

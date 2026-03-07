@@ -2,7 +2,35 @@ import streamlit as st
 import pandas as pd
 from datetime import date
 from db.database import fetchall, fetchone, execute, audit_log
-from services.campaign_service import create_campaign, get_campaign_tree, get_campaign_monitoring
+from services.campaign_service import create_campaign, get_campaign_monitoring
+
+# ─── Color tokens ─────────────────────────────────────────────────────────────
+_CAMPAIGN_STATUS_STYLE = {
+    "Active":      "background-color: #E8F5E9; color: #1B5E20",
+    "Draft":       "background-color: #FFF8E1; color: #F57F17",
+    "Closed":      "background-color: #ECEFF1; color: #546E7A",
+}
+_CTRL_STATUS_STYLE = {
+    "Open":        "background-color: #FFF8E1; color: #F57F17",
+    "InProgress":  "background-color: #E3F2FD; color: #1565C0",
+    "Validating":  "background-color: #F3E5F5; color: #4A148C",
+    "Closed":      "background-color: #E8F5E9; color: #1B5E20",
+}
+_OUTCOME_STYLE = {
+    "OK":          "background-color: #E8F5E9; color: #1B5E20",
+    "KO":          "background-color: #FFEBEE; color: #C62828",
+    "NotProvided": "background-color: #ECEFF1; color: #546E7A",
+}
+_PLOTLY_STATUS_COLORS = {
+    "Open":       "#F9A825",
+    "InProgress": "#1565C0",
+    "Validating": "#6A1B9A",
+    "Closed":     "#2E7D32",
+}
+
+def _s(mapping):
+    """Return a pandas Styler map function for the given value→style mapping."""
+    return lambda val: mapping.get(val, "")
 
 
 def show():
@@ -11,8 +39,11 @@ def show():
         st.error("Accesso non autorizzato.")
         st.stop()
 
-    st.title("📋 Campagne")
-    tab1, tab2, tab3 = st.tabs(["📋 Lista Campagne", "➕ Nuova Campagna", "📊 Monitoring"])
+    st.title("📋 Campagne & Controlli")
+    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+        "📋 Lista Campagne", "➕ Nuova Campagna", "📊 Monitoring",
+        "📋 Le mie occorrenze", "📤 Invia occorrenza",
+    ])
 
     with tab1:
         _campaign_list(user)
@@ -23,6 +54,10 @@ def show():
             st.info("Solo Admin e UACEF possono creare campagne.")
     with tab3:
         _campaign_monitoring(user)
+    with tab4:
+        _occurrence_list(user)
+    with tab5:
+        _occurrence_submit(user)
 
 
 def _campaign_list(user):
@@ -32,7 +67,10 @@ def _campaign_list(user):
         return
 
     df = pd.DataFrame([dict(r) for r in campaigns])[["id", "name", "scope", "start_date", "end_date", "status"]]
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(
+        df.style.map(_s(_CAMPAIGN_STATUS_STYLE), subset=["status"]),
+        use_container_width=True, hide_index=True,
+    )
 
     # Campaign detail / tree view
     opts = {r["id"]: f"[{r['status']}] {r['name']} ({r['scope']})" for r in campaigns}
@@ -61,25 +99,6 @@ def _campaign_list(user):
             st.success(f"Stato aggiornato a {new_status}.")
             st.rerun()
 
-    st.markdown("---")
-    st.subheader("🌲 Albero Campagna")
-    tree = get_campaign_tree(sel_id)
-    if not tree:
-        st.info("Nessun controllo nella campagna. Attivare la campagna per generare i controlli.")
-        return
-
-    for (le_id, le_code, le_name), controls in tree.items():
-        with st.expander(f"🏢 {le_code} — {le_name}", expanded=True):
-            for (c_id, cc_id, c_code, c_name, freq, cc_status), occurrences in controls.items():
-                closed = sum(1 for o in occurrences if o["status"] == "Closed")
-                total = len(occurrences)
-                badge = f"`{cc_status}`"
-                with st.expander(f"🎛️ {c_code} — {c_name} ({freq}) | Stato: {badge} | {closed}/{total} occ."):
-                    if occurrences:
-                        occ_df = pd.DataFrame(occurrences)[["id", "period_start", "period_end", "status", "outcome", "submitted_at"]]
-                        st.dataframe(occ_df, use_container_width=True, hide_index=True)
-                    else:
-                        st.caption("Nessuna occorrenza.")
 
 
 def _campaign_create(user):
@@ -164,16 +183,191 @@ def _campaign_monitoring(user):
     c4.metric("Con gap", with_gaps)
 
     st.markdown("---")
-    st.dataframe(df[["le_code", "ctrl_code", "ctrl_name", "frequency", "status",
-                      "owner_name", "total_occ", "closed_occ", "gap_count"]],
-                 use_container_width=True, hide_index=True)
+    display_cols = ["le_code", "ctrl_code", "ctrl_name", "frequency", "status",
+                    "owner_name", "total_occ", "closed_occ", "gap_count"]
+    st.dataframe(
+        df[display_cols].style.map(_s(_CTRL_STATUS_STYLE), subset=["status"]),
+        use_container_width=True, hide_index=True,
+    )
 
     # Plotly chart
     try:
         import plotly.express as px
         status_counts = df.groupby("status").size().reset_index(name="count")
-        fig = px.bar(status_counts, x="status", y="count", color="status",
-                     title="Distribuzione stati controlli", text="count")
+        fig = px.bar(
+            status_counts, x="status", y="count", color="status",
+            title="Distribuzione stati controlli", text="count",
+            color_discrete_map=_PLOTLY_STATUS_COLORS,
+        )
+        fig.update_layout(
+            plot_bgcolor="#F5F7FA",
+            paper_bgcolor="#F5F7FA",
+            font_color="#37474F",
+        )
         st.plotly_chart(fig, use_container_width=True)
     except Exception:
         pass
+
+
+# ─── Occurrences (from Controlli) ────────────────────────────────────────────
+
+def _occurrence_list(user):
+    st.subheader("Occorrenze assegnate")
+
+    if user["role"] == "Admin":
+        sql = """
+            SELECT co.id, co.period_start, co.period_end, co.status, co.outcome,
+                   co.submitted_at, co.campaign_control_id,
+                   c.code as ctrl_code, c.name as ctrl_name,
+                   le.name as le_name, camp.name as camp_name,
+                   u.full_name as owner_name
+            FROM control_occurrences co
+            JOIN campaign_controls cc ON cc.id = co.campaign_control_id
+            JOIN controls c ON c.id = cc.control_id
+            JOIN legal_entities le ON le.id = cc.legal_entity_id
+            JOIN campaigns camp ON camp.id = cc.campaign_id
+            LEFT JOIN users u ON u.id = c.owner_id
+            ORDER BY co.period_start DESC
+            LIMIT 200
+        """
+        rows = fetchall(sql)
+    else:
+        sql = """
+            SELECT co.id, co.period_start, co.period_end, co.status, co.outcome,
+                   co.submitted_at, co.campaign_control_id,
+                   c.code as ctrl_code, c.name as ctrl_name,
+                   le.name as le_name, camp.name as camp_name
+            FROM control_occurrences co
+            JOIN campaign_controls cc ON cc.id = co.campaign_control_id
+            JOIN controls c ON c.id = cc.control_id
+            JOIN legal_entities le ON le.id = cc.legal_entity_id
+            JOIN campaigns camp ON camp.id = cc.campaign_id
+            WHERE c.owner_id=? OR c.annex_id=?
+            ORDER BY co.period_start DESC
+            LIMIT 200
+        """
+        rows = fetchall(sql, (user["id"], user["id"]))
+
+    if not rows:
+        st.info("Nessuna occorrenza trovata.")
+        return
+
+    df = pd.DataFrame([dict(r) for r in rows])
+    cols = ["id", "camp_name", "le_name", "ctrl_code", "ctrl_name",
+            "period_start", "period_end", "status", "outcome", "submitted_at"]
+    if "owner_name" in df.columns:
+        cols.append("owner_name")
+    style_cols = {"status": _s(_CTRL_STATUS_STYLE), "outcome": _s(_OUTCOME_STYLE)}
+    styled = df[cols].style
+    for col, fn in style_cols.items():
+        if col in df.columns:
+            styled = styled.map(fn, subset=[col])
+    st.dataframe(styled, use_container_width=True, hide_index=True)
+
+
+def _occurrence_submit(user):
+    st.subheader("Invia / Aggiorna Occorrenza")
+
+    if user["role"] == "Admin":
+        open_occ = fetchall("""
+            SELECT co.id, co.period_start, co.period_end,
+                   c.code as ctrl_code, c.name as ctrl_name, le.name as le_name
+            FROM control_occurrences co
+            JOIN campaign_controls cc ON cc.id = co.campaign_control_id
+            JOIN controls c ON c.id = cc.control_id
+            JOIN legal_entities le ON le.id = cc.legal_entity_id
+            WHERE co.status IN ('Open','InProgress')
+            ORDER BY co.period_start
+        """)
+    else:
+        open_occ = fetchall("""
+            SELECT co.id, co.period_start, co.period_end,
+                   c.code as ctrl_code, c.name as ctrl_name, le.name as le_name
+            FROM control_occurrences co
+            JOIN campaign_controls cc ON cc.id = co.campaign_control_id
+            JOIN controls c ON c.id = cc.control_id
+            JOIN legal_entities le ON le.id = cc.legal_entity_id
+            WHERE co.status IN ('Open','InProgress')
+              AND (c.owner_id=? OR c.annex_id=?)
+            ORDER BY co.period_start
+        """, (user["id"], user["id"]))
+
+    if not open_occ:
+        st.info("Nessuna occorrenza aperta da rendicontare.")
+        return
+
+    opts = {r["id"]: f"{r['ctrl_code']} | {r['le_name']} | {r['period_start']} → {r['period_end']}"
+            for r in open_occ}
+    occ_id = st.selectbox("Seleziona occorrenza", list(opts.keys()),
+                          format_func=lambda x: opts[x], key="submit_occ_sel")
+
+    occ = fetchone("SELECT * FROM control_occurrences WHERE id=?", (occ_id,))
+    existing_files = fetchall("SELECT * FROM evidence_files WHERE occurrence_id=?", (occ_id,))
+
+    if existing_files:
+        st.caption(f"📎 File già allegati: {', '.join(f['original_name'] for f in existing_files)}")
+
+    with st.form("submit_occ"):
+        outcome = st.selectbox("Esito *", ["OK", "KO", "NotProvided"],
+                               index=["OK", "KO", "NotProvided"].index(occ["outcome"]) if occ["outcome"] else 0)
+        notes = st.text_area("Note", value=occ["notes"] or "")
+        uploaded_files = st.file_uploader(
+            "Allegati (pdf, xlsx, docx, png, jpg, jpeg — max 20MB)",
+            accept_multiple_files=True,
+            type=["pdf", "xlsx", "docx", "png", "jpg", "jpeg"],
+        )
+        if st.form_submit_button("Invia occorrenza"):
+            old = dict(occ)
+            execute(
+                """UPDATE control_occurrences
+                   SET outcome=?, notes=?, status='Validating', submitted_at=?, submitted_by=?,
+                       updated_at=?, updated_by=?
+                   WHERE id=?""",
+                (outcome, notes or None, datetime.now().isoformat(), user["id"],
+                 datetime.now().isoformat(), user["id"], occ_id),
+            )
+            audit_log("control_occurrences", occ_id, "UPDATE", user["id"],
+                      old_value=old, new_value={"outcome": outcome, "status": "Validating"})
+
+            saved = 0
+            errors = []
+            for f in (uploaded_files or []):
+                try:
+                    import sys, os
+                    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                    from streamlit_app import save_evidence
+                    save_evidence(f, occ_id, user["id"])
+                    saved += 1
+                except Exception as e:
+                    errors.append(str(e))
+
+            _update_campaign_control_status(occ["campaign_control_id"], user["id"])
+
+            msg = f"Occorrenza inviata con esito **{outcome}**."
+            if saved:
+                msg += f" {saved} file allegati."
+            if errors:
+                msg += f" Errori upload: {'; '.join(errors)}"
+            st.success(msg)
+            st.rerun()
+
+
+def _update_campaign_control_status(cc_id: int, user_id: int):
+    total = fetchone("SELECT COUNT(*) as n FROM control_occurrences WHERE campaign_control_id=?", (cc_id,))["n"]
+    submitted = fetchone(
+        "SELECT COUNT(*) as n FROM control_occurrences WHERE campaign_control_id=? AND status NOT IN ('Open','InProgress')",
+        (cc_id,),
+    )["n"]
+
+    if total > 0 and submitted >= total:
+        execute(
+            "UPDATE campaign_controls SET status='Validating', updated_at=?, updated_by=? WHERE id=? AND status!='Closed'",
+            (datetime.now().isoformat(), user_id, cc_id),
+        )
+        audit_log("campaign_controls", cc_id, "UPDATE", user_id,
+                  new_value={"status": "Validating"})
+    elif submitted > 0:
+        execute(
+            "UPDATE campaign_controls SET status='InProgress', updated_at=?, updated_by=? WHERE id=? AND status='Open'",
+            (datetime.now().isoformat(), user_id, cc_id),
+        )
